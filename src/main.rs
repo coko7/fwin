@@ -49,6 +49,18 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, String> {
+    let local = env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
+    let root = PathBuf::from(local).join("fwin");
+    // fwin.ps1 installs fwin here: keep it on PATH so `fwin` works in new shells.
+    // Before parsing arguments, so a first run with only --help or --version does it too.
+    let bin = root.join("bin");
+    if bin.join("fwin.exe").is_file() {
+        match sys::add_to_user_path(&[bin]) {
+            Ok(added) => added.iter().for_each(|d| eprintln!("Added {d} to your user PATH")),
+            Err(e) => eprintln!("warning: could not add fwin to your user PATH: {e}"),
+        }
+    }
+
     let (mut yes, mut all, mut list, mut names) = (false, false, false, Vec::new());
     for arg in env::args().skip(1) {
         match arg.as_str() {
@@ -65,17 +77,6 @@ fn run() -> Result<ExitCode, String> {
             }
             s if s.starts_with('-') => return Err(format!("unknown option {s}, see --help")),
             _ => names.push(arg),
-        }
-    }
-
-    let local = env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
-    let root = PathBuf::from(local).join("fwin");
-    // fwin.ps1 installs fwin here: keep it on PATH so `fwin` works in new shells
-    let bin = root.join("bin");
-    if bin.join("fwin.exe").is_file() {
-        match sys::add_to_user_path(&[bin]) {
-            Ok(added) => added.iter().for_each(|d| eprintln!("Added {d} to your user PATH")),
-            Err(e) => eprintln!("warning: could not add fwin to your user PATH: {e}"),
         }
     }
 
