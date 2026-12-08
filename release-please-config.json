@@ -5,7 +5,10 @@
       "release-type": "rust",
       "include-component-in-tag": false,
       "draft": true,
-      "force-tag-creation": true
+      "force-tag-creation": true,
+      "extra-files": [
+        "fwin.ps1"
+      ]
     }
   }
 }
