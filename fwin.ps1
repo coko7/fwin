@@ -25,7 +25,7 @@ try
   exit 1
 }
 
-$PackagesUrl = 'https://raw.githubusercontent.com/coko7/fwin/refs/heads/main/packages.jsonc'
+$PackagesUrl = 'https://raw.githubusercontent.com/coko7/fwin/pwsh-final/packages.jsonc'
 
 function Test-Command
 {
