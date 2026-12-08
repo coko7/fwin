@@ -1,0 +1,15 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    # Windows Server, like the machines fwin targets
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      # --include-ignored also checks every catalog entry against the live scoop manifests
+      - run: cargo test --locked -- --include-ignored

@@ -1,0 +1,25 @@
+[package]
+name = "fwin"
+version = "3.0.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Installs decent CLI tools on Windows, no package manager needed"
+license = "WTFPL"
+publish = false
+
+[dependencies]
+inquire = "0.9.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+ureq = { version = "3.6.0", features = ["platform-verifier", "win-system-proxy"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com"] }
+winreg = "0.56.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

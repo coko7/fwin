@@ -33,10 +33,46 @@ irm "https://fwin.lazyfreax.dev" | iex
 > If you do not trust it, feel free to use the command below instead:
 
 ```ps1
-irm "https://raw.githubusercontent.com/coko7/f-win/refs/heads/main/fwin.ps1" | iex
+irm "https://raw.githubusercontent.com/coko7/fwin/refs/heads/main/fwin.ps1" | iex
 ```
 
+That script is a small bootstrap: it downloads the `fwin` executable from the latest release into
+`%LOCALAPPDATA%\fwin\bin`, checks its SHA256 and runs it. Pick your tools in the list (type to filter, space to select,
+enter to confirm). Run the same command again to update `fwin`.
+
+`fwin` stays on your `PATH` afterwards. No terminal (e.g. a remote command) or no time for questions? Pass arguments,
+see `fwin --help` and `fwin --list`:
+
+```ps1
+fwin --yes ripgrep fd bat
+# or, before fwin is installed:
+& ([scriptblock]::Create((irm "https://fwin.lazyfreax.dev"))) --yes ripgrep fd bat
+```
+
+### What it does
+
+- Needs **Windows 10 / Windows Server 2016** or newer ([older?](#windows-older-than-10--server-2016)), no admin rights, and **no package manager**: no winget, no scoop.
+- Download URLs and hashes come from [scoop's manifests](https://github.com/ScoopInstaller/Main), so they stay up to date,
+  but fwin downloads, verifies and unpacks everything itself.
+- Tools go to `%LOCALAPPDATA%\fwin\apps\<tool>`, and each one gets an entry in your user `PATH`.
+- Tools already on your `PATH` are skipped, so nothing gets installed twice.
+- Optionally sets up shell integrations (starship, zoxide, ...) in a managed block of your PowerShell profiles.
+
+To uninstall a tool, delete its folder in `%LOCALAPPDATA%\fwin\apps` and its entry in your user `PATH`.
+To uninstall fwin itself, delete `%LOCALAPPDATA%\fwin` and its entries in your user `PATH`.
+
 ## 🐛 Issues
+
+### Windows older than 10 / Server 2016
+
+`fwin` does not run there. The last PowerShell version of fwin (which installs through winget or scoop) is frozen
+under the `pwsh-final` tag and still works on older machines:
+
+```ps1
+irm "https://raw.githubusercontent.com/coko7/fwin/pwsh-final/fwin.ps1" | iex
+```
+
+It is no longer maintained.
 
 ### Could not create SSL/TLS secure channel
 
@@ -48,38 +84,24 @@ In this case, enable TLS 1.2 in the same command:
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; irm "https://fwin.lazyfreax.dev" | iex
 ```
 
-If it still fails, your machine likely lacks .NET Framework 4.5+ or the OS-level TLS 1.2 update.
+### Behind a proxy
 
-### Cannot resolve 7-zip hostname
+fwin uses the proxy from `HTTPS_PROXY` / `ALL_PROXY`, or else the system proxy (Internet Options).
+It trusts the Windows certificate store, so TLS-inspecting corporate proxies work too.
 
-Scoop needs [7-zip](https://www.7-zip.org/) to install packages correctly.
-Some organizations/countries tend to block 7-zip for whatever reasons. If you find yourself in this spot, you can try
-to install 7-zip manually via copying MSI and then instructing scoop to use an external binary:
+### Constrained Language Mode
 
-```ps1
-scoop config use_external_7zip true
+The bootstrap refuses to run when PowerShell is locked down by AppLocker/WDAC: those policies would block fwin and every tool it installs anyway.
+
+## 🧑‍💻 Development
+
+`packages.jsonc` is the catalog, embedded in the executable at build time. Each entry points to a scoop manifest (`main/<app>`).
+
+```sh
+cargo test -- --include-ignored  # also checks every catalog entry against the live scoop manifests
 ```
 
-> [!TIP]
-> Learn more here: <https://github.com/ScoopInstaller/Scoop/discussions/6553>
-
-### Problem with schannel
-
-If you run into the following:
-
-```txt
-Updating Scoop...
-fatal: unable to access 'https://github.com/ScoopInstaller/Scoop/': schannel: next InitializeSecurityContext failed: CRYPT_E_REVOCATION_OFFLINE (0x80092013) - The revocation function was unable to check revocation because the revocation server was offline.
-```
-
-You may want to switch the git SSL backend to OpenSSL:
-
-```ps1
-git config --global http.sslBackend openssl
-```
-
-> [!TIP]
-> Learn more here: <https://stackoverflow.com/questions/45556189/git-the-revocation-function-was-unable-to-check-revocation-for-the-certificate>
+Pushing a `v*` tag builds and publishes a release, which is what the bootstrap downloads.
 
 ## 🚀 Better alternatives
 
