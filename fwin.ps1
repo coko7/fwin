@@ -13,7 +13,7 @@
 #
 # With arguments (see fwin --help):
 #
-#   & ([scriptblock]::Create((irm https://fwin.lazyfreax.dev))) --yes ripgrep fd
+#   & ([scriptblock]::Create((irm https://fwin.lazyfreax.dev))) install --yes ripgrep fd
 #
 # Author: @coko7
 
@@ -55,7 +55,8 @@
   {
     Remove-Item -Path $download, "$download.sha256" -Force -ErrorAction SilentlyContinue
   }
-  & $exe @args
+  # Without arguments, open the package picker
+  if ($args.Count -eq 0) { & $exe install } else { & $exe @args }
 
   # Let this shell use the new tools right away: add the user PATH entries it is missing
   foreach ($dir in [Environment]::GetEnvironmentVariable('Path', 'User') -split ';')

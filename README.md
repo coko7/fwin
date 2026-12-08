@@ -41,12 +41,12 @@ That script is a small bootstrap: it downloads the `fwin` executable from the la
 enter to confirm). Run the same command again to update `fwin`.
 
 `fwin` stays on your `PATH` afterwards. No terminal (e.g. a remote command) or no time for questions? Pass arguments,
-see `fwin --help` and `fwin --list`:
+see `fwin --help` and `fwin list`:
 
 ```ps1
-fwin --yes ripgrep fd bat
+fwin install --yes ripgrep fd bat
 # or, before fwin is installed:
-& ([scriptblock]::Create((irm "https://fwin.lazyfreax.dev"))) --yes ripgrep fd bat
+& ([scriptblock]::Create((irm "https://fwin.lazyfreax.dev"))) install --yes ripgrep fd bat
 ```
 
 ### What it does
