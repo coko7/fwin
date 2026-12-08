@@ -25,15 +25,16 @@ use std::{env, fs, io};
 const HELP: &str = r"fwin: installs decent CLI tools on Windows, no package manager needed.
 
 Usage:
-  fwin                  pick packages interactively
-  fwin [--yes] NAME...  install the named packages (see --list)
-  fwin --all [--yes]    install every package
-  fwin --list           show the available packages
+  fwin install [NAME...]  install the named packages, or pick them in a list
+  fwin list               show the available packages
+  fwin -h, --help         show this help
+  fwin -V, --version      show the version
 
-Options:
-  -y, --yes      do not ask for confirmation (required without a terminal)
-  -h, --help     show this help
-  -V, --version  show the version
+Aliases: i and ins for install, l and ls for list.
+
+Install options:
+  --all      install every package
+  -y, --yes  do not ask for confirmation (required without a terminal)
 
 Tools go to %LOCALAPPDATA%\fwin\apps, and each one gets an entry in your user PATH.
 ";
@@ -63,33 +64,25 @@ fn run() -> Result<ExitCode, String> {
         }
     }
 
-    let (mut yes, mut all, mut list, mut names) = (false, false, false, Vec::new());
-    for arg in env::args().skip(1) {
-        match arg.as_str() {
-            "-y" | "--yes" => yes = true,
-            "--all" => all = true,
-            "--list" => list = true,
-            "-h" | "--help" => {
-                print!("{HELP}");
-                return Ok(ExitCode::SUCCESS);
-            }
-            "-V" | "--version" => {
-                println!("fwin {}", env!("CARGO_PKG_VERSION"));
-                return Ok(ExitCode::SUCCESS);
-            }
-            s if s.starts_with('-') => return Err(format!("unknown option {s}, see --help")),
-            _ => names.push(arg),
+    let (yes, all, names) = match parse(env::args().skip(1))? {
+        Command::Help => {
+            print!("{HELP}");
+            return Ok(ExitCode::SUCCESS);
         }
-    }
+        Command::Version => {
+            println!("fwin {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::List => {
+            catalog::load()
+                .iter()
+                .for_each(|p| println!("{:<15} {}", p.app(), p.description));
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Install { yes, all, names } => (yes, all, names),
+    };
 
     let catalog = catalog::load();
-    if list {
-        catalog
-            .iter()
-            .for_each(|p| println!("{:<15} {}", p.app(), p.description));
-        return Ok(ExitCode::SUCCESS);
-    }
-
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let selected: Vec<&Package> = if all {
         if !names.is_empty() {
@@ -104,7 +97,7 @@ fn run() -> Result<ExitCode, String> {
             .collect();
         if !unknown.is_empty() {
             return Err(format!(
-                "unknown package(s): {}, see --list",
+                "unknown package(s): {}, see fwin list",
                 unknown.join(", ")
             ));
         }
@@ -124,7 +117,7 @@ fn run() -> Result<ExitCode, String> {
         }
     } else {
         return Err(
-            "no terminal to pick packages in: pass package names (see --list) or --all, with --yes"
+            "no terminal to pick packages in: pass package names (see fwin list) or --all, with --yes"
                 .into(),
         );
     };
@@ -214,4 +207,88 @@ fn prompt_error<T>(e: InquireError) -> Result<T, String> {
         std::process::exit(130);
     }
     Err(e.to_string())
+}
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Help,
+    Version,
+    List,
+    Install {
+        yes: bool,
+        all: bool,
+        names: Vec<String>,
+    },
+}
+
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let mut args = args.into_iter();
+    let mut command = match args.next().as_deref() {
+        None | Some("-h" | "--help") => return Ok(Command::Help),
+        Some("-V" | "--version") => return Ok(Command::Version),
+        Some("l" | "ls" | "list") => Command::List,
+        Some("i" | "ins" | "install") => Command::Install {
+            yes: false,
+            all: false,
+            names: Vec::new(),
+        },
+        Some(other) => return Err(format!("unknown command {other}, see fwin --help")),
+    };
+    for arg in args {
+        match (&mut command, arg.as_str()) {
+            (_, "-h" | "--help") => return Ok(Command::Help),
+            (Command::Install { yes, .. }, "-y" | "--yes") => *yes = true,
+            (Command::Install { all, .. }, "--all") => *all = true,
+            (Command::Install { names, .. }, name) if !name.starts_with('-') => {
+                names.push(name.to_string())
+            }
+            _ => return Err(format!("unexpected argument {arg}, see fwin --help")),
+        }
+    }
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_str(args: &str) -> Result<Command, String> {
+        parse(args.split_whitespace().map(String::from))
+    }
+
+    fn install(yes: bool, all: bool, names: &[&str]) -> Result<Command, String> {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        Ok(Command::Install { yes, all, names })
+    }
+
+    #[test]
+    fn parses_commands_and_aliases() {
+        assert_eq!(parse_str(""), Ok(Command::Help));
+        assert_eq!(parse_str("-V"), Ok(Command::Version));
+        for list in ["l", "ls", "list"] {
+            assert_eq!(parse_str(list), Ok(Command::List));
+        }
+        for cmd in ["i", "ins", "install"] {
+            assert_eq!(parse_str(cmd), install(false, false, &[]));
+            assert_eq!(
+                parse_str(&format!("{cmd} -y rg fd")),
+                install(true, false, &["rg", "fd"])
+            );
+        }
+        assert_eq!(parse_str("install --all --yes"), install(true, true, &[]));
+        assert_eq!(parse_str("install --help"), Ok(Command::Help));
+    }
+
+    #[test]
+    fn rejects_what_it_does_not_know() {
+        for args in [
+            "rg",
+            "--yes install",
+            "list rg",
+            "list --yes",
+            "install --nope",
+        ] {
+            assert!(parse_str(args).is_err(), "{args} should be rejected");
+        }
+    }
 }
