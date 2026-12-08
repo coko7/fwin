@@ -11,5 +11,7 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
       # --include-ignored also checks every catalog entry against the live scoop manifests
       - run: cargo test --locked -- --include-ignored

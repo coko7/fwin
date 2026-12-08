@@ -56,7 +56,9 @@ fn run() -> Result<ExitCode, String> {
     let bin = root.join("bin");
     if bin.join("fwin.exe").is_file() {
         match sys::add_to_user_path(&[bin]) {
-            Ok(added) => added.iter().for_each(|d| eprintln!("Added {d} to your user PATH")),
+            Ok(added) => added
+                .iter()
+                .for_each(|d| eprintln!("Added {d} to your user PATH")),
             Err(e) => eprintln!("warning: could not add fwin to your user PATH: {e}"),
         }
     }
@@ -82,7 +84,9 @@ fn run() -> Result<ExitCode, String> {
 
     let catalog = catalog::load();
     if list {
-        catalog.iter().for_each(|p| println!("{:<15} {}", p.app(), p.description));
+        catalog
+            .iter()
+            .for_each(|p| println!("{:<15} {}", p.app(), p.description));
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -93,20 +97,36 @@ fn run() -> Result<ExitCode, String> {
         }
         catalog.iter().collect()
     } else if !names.is_empty() {
-        let unknown: Vec<&str> = names.iter().filter(|n| !catalog.iter().any(|p| p.matches(n))).map(|n| n.as_str()).collect();
+        let unknown: Vec<&str> = names
+            .iter()
+            .filter(|n| !catalog.iter().any(|p| p.matches(n)))
+            .map(|n| n.as_str())
+            .collect();
         if !unknown.is_empty() {
-            return Err(format!("unknown package(s): {}, see --list", unknown.join(", ")));
+            return Err(format!(
+                "unknown package(s): {}, see --list",
+                unknown.join(", ")
+            ));
         }
-        catalog.iter().filter(|p| names.iter().any(|n| p.matches(n))).collect()
+        catalog
+            .iter()
+            .filter(|p| names.iter().any(|n| p.matches(n)))
+            .collect()
     } else if interactive {
         let options = catalog.iter().collect();
-        match inquire::MultiSelect::new("Select packages to install:", options).with_page_size(15).prompt() {
+        match inquire::MultiSelect::new("Select packages to install:", options)
+            .with_page_size(15)
+            .prompt()
+        {
             Ok(picked) => picked,
             Err(InquireError::OperationCanceled) => vec![],
             Err(e) => return prompt_error(e),
         }
     } else {
-        return Err("no terminal to pick packages in: pass package names (see --list) or --all, with --yes".into());
+        return Err(
+            "no terminal to pick packages in: pass package names (see --list) or --all, with --yes"
+                .into(),
+        );
     };
 
     if selected.is_empty() {
@@ -153,12 +173,21 @@ fn run() -> Result<ExitCode, String> {
         .iter()
         .filter(|p| {
             p.shell_init.as_ref().is_some_and(|i| {
-                apps.join(p.app()).is_dir() || install::find_on_path(&format!("{}.exe", i.command)).is_some()
+                apps.join(p.app()).is_dir()
+                    || install::find_on_path(&format!("{}.exe", i.command)).is_some()
             })
         })
         .collect();
-    if !with_init.is_empty() && (yes || confirm("Set up shell integrations (starship, zoxide, ...) in your PowerShell profiles?")?) {
-        profile::update(&sys::documents_dir().ctx("PowerShell profiles")?, &profile::block(&with_init))?;
+    if !with_init.is_empty()
+        && (yes
+            || confirm(
+                "Set up shell integrations (starship, zoxide, ...) in your PowerShell profiles?",
+            )?)
+    {
+        profile::update(
+            &sys::documents_dir().ctx("PowerShell profiles")?,
+            &profile::block(&with_init),
+        )?;
     }
 
     if !failed.is_empty() {

@@ -26,7 +26,9 @@ pub struct ShellInit {
 impl Package {
     /// The scoop app name: install folder and the name users type on the command line
     pub fn app(&self) -> &str {
-        self.manifest.split_once('/').map_or(&self.manifest, |(_, app)| app)
+        self.manifest
+            .split_once('/')
+            .map_or(&self.manifest, |(_, app)| app)
     }
 
     pub fn matches(&self, query: &str) -> bool {
@@ -42,7 +44,10 @@ impl fmt::Display for Package {
 
 pub fn load() -> Vec<Package> {
     // serde_json does not read comments, so drop the full-line // ones
-    let json: Vec<&str> = CATALOG.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+    let json: Vec<&str> = CATALOG
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
     serde_json::from_str(&json.join("\n")).expect("packages.jsonc is checked by the catalog tests")
 }
 
@@ -59,7 +64,10 @@ mod tests {
         let mut apps = HashSet::new();
         for p in &catalog {
             let (bucket, app) = p.manifest.split_once('/').expect("manifest is bucket/app");
-            assert!(crate::manifest::url(&p.manifest).is_ok(), "{bucket} bucket is not supported");
+            assert!(
+                crate::manifest::url(&p.manifest).is_ok(),
+                "{bucket} bucket is not supported"
+            );
             assert!(apps.insert(app.to_lowercase()), "{app} is listed twice");
         }
     }

@@ -19,13 +19,21 @@ foreach ($dir in ([Environment]::GetEnvironmentVariable('Path', 'Machine') + ';'
 }"#;
 
 pub fn block(packages: &[&Package]) -> String {
-    let mut lines = vec![BEGIN.to_string(), "# Managed by fwin, changes inside this block get overwritten.".into()];
+    let mut lines = vec![
+        BEGIN.to_string(),
+        "# Managed by fwin, changes inside this block get overwritten.".into(),
+    ];
     lines.extend(PATH_FIX.lines().map(String::from));
     for pkg in packages {
-        let Some(init) = &pkg.shell_init else { continue };
+        let Some(init) = &pkg.shell_init else {
+            continue;
+        };
         // Guarded so the profile does not break if the tool gets uninstalled later
         lines.push(format!("# {}", pkg.name));
-        lines.push(format!("if (Get-Command {} -ErrorAction SilentlyContinue)", init.command));
+        lines.push(format!(
+            "if (Get-Command {} -ErrorAction SilentlyContinue)",
+            init.command
+        ));
         lines.push("{".into());
         lines.extend(init.powershell.iter().map(|l| format!("  {l}")));
         lines.push("}".into());
@@ -36,11 +44,11 @@ pub fn block(packages: &[&Package]) -> String {
 
 /// Replaces the managed block in `content`, or appends it
 fn merge(content: &str, block: &str) -> String {
-    if let Some(start) = content.find(BEGIN) {
-        if let Some(len) = content[start..].find(END) {
-            let end = start + len + END.len();
-            return format!("{}{block}{}", &content[..start], &content[end..]);
-        }
+    if let Some(start) = content.find(BEGIN)
+        && let Some(len) = content[start..].find(END)
+    {
+        let end = start + len + END.len();
+        return format!("{}{block}{}", &content[..start], &content[end..]);
     }
     let content = content.trim_end();
     let sep = if content.is_empty() { "" } else { "\r\n\r\n" };
@@ -60,7 +68,10 @@ fn decode(bytes: &[u8]) -> Option<(String, Encoding)> {
     }
     // Windows PowerShell 5.1 writes UTF-16 with `>` and Out-File
     if let Some(rest) = bytes.strip_prefix(b"\xFF\xFE") {
-        let units: Vec<u16> = rest.chunks(2).map(|c| Some(u16::from_le_bytes([c[0], *c.get(1)?]))).collect::<Option<_>>()?;
+        let units: Vec<u16> = rest
+            .chunks(2)
+            .map(|c| Some(u16::from_le_bytes([c[0], *c.get(1)?])))
+            .collect::<Option<_>>()?;
         return Some((String::from_utf16(&units).ok()?, Encoding::Utf16Le));
     }
     Some((String::from_utf8(bytes.to_vec()).ok()?, Encoding::Utf8))
@@ -70,7 +81,11 @@ fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
     match encoding {
         Encoding::Utf8 => text.as_bytes().to_vec(),
         Encoding::Utf8Bom => [b"\xEF\xBB\xBF", text.as_bytes()].concat(),
-        Encoding::Utf16Le => [0xFEFFu16].into_iter().chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect(),
+        Encoding::Utf16Le => [0xFEFFu16]
+            .into_iter()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect(),
     }
 }
 
@@ -85,7 +100,10 @@ pub fn update(documents: &Path, block: &str) -> Result<(), String> {
             Ok(bytes) => match decode(&bytes) {
                 Some(decoded) => decoded,
                 None => {
-                    eprintln!("warning: {} is neither UTF-8 nor UTF-16, leaving it alone", path.display());
+                    eprintln!(
+                        "warning: {} is neither UTF-8 nor UTF-16, leaving it alone",
+                        path.display()
+                    );
                     continue;
                 }
             },
@@ -99,7 +117,9 @@ pub fn update(documents: &Path, block: &str) -> Result<(), String> {
         fs::create_dir_all(documents.join(dir)).ctx(documents.join(dir).display())?;
         // Write then rename, so a crash never leaves a truncated profile
         let tmp = path.with_extension("ps1.fwin-tmp");
-        fs::write(&tmp, encode(&updated, encoding)).and_then(|()| fs::rename(&tmp, &path)).ctx(path.display())?;
+        fs::write(&tmp, encode(&updated, encoding))
+            .and_then(|()| fs::rename(&tmp, &path))
+            .ctx(path.display())?;
         println!("Updated shell integrations in {}", path.display());
     }
     Ok(())
@@ -113,11 +133,17 @@ mod tests {
     fn appends_then_replaces_the_block_in_place() {
         let user = "Set-Alias g git\r\n";
         let first = merge(user, &format!("{BEGIN}\r\nold\r\n{END}"));
-        assert_eq!(first, format!("Set-Alias g git\r\n\r\n{BEGIN}\r\nold\r\n{END}\r\n"));
+        assert_eq!(
+            first,
+            format!("Set-Alias g git\r\n\r\n{BEGIN}\r\nold\r\n{END}\r\n")
+        );
 
         let with_after = format!("{first}# mine after\r\n");
         let second = merge(&with_after, &format!("{BEGIN}\r\nnew\r\n{END}"));
-        assert_eq!(second, format!("Set-Alias g git\r\n\r\n{BEGIN}\r\nnew\r\n{END}\r\n# mine after\r\n"));
+        assert_eq!(
+            second,
+            format!("Set-Alias g git\r\n\r\n{BEGIN}\r\nnew\r\n{END}\r\n# mine after\r\n")
+        );
         assert_eq!(merge("", "B"), "B\r\n");
     }
 
@@ -134,7 +160,10 @@ mod tests {
     fn encodings_round_trip() {
         for encoding in [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Utf16Le] {
             let text = "Write-Host 'héllo ✨'\r\n";
-            assert_eq!(decode(&encode(text, encoding)), Some((text.to_string(), encoding)));
+            assert_eq!(
+                decode(&encode(text, encoding)),
+                Some((text.to_string(), encoding))
+            );
         }
         assert_eq!(decode(b"caf\xE9"), None); // ANSI, not UTF-8
     }

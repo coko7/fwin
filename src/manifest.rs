@@ -35,13 +35,17 @@ pub struct Plan {
 }
 
 pub fn url(manifest: &str) -> Result<String, String> {
-    let (bucket, app) = manifest.split_once('/').ok_or(format!("manifest '{manifest}' is not bucket/app"))?;
+    let (bucket, app) = manifest
+        .split_once('/')
+        .ok_or(format!("manifest '{manifest}' is not bucket/app"))?;
     let repo = match bucket {
         "main" => "Main",
         "extras" => "Extras",
         _ => return Err(format!("scoop bucket '{bucket}' is not supported")),
     };
-    Ok(format!("https://raw.githubusercontent.com/ScoopInstaller/{repo}/master/bucket/{app}.json"))
+    Ok(format!(
+        "https://raw.githubusercontent.com/ScoopInstaller/{repo}/master/bucket/{app}.json"
+    ))
 }
 
 pub fn parse(json: &str) -> Result<Plan, String> {
@@ -50,7 +54,10 @@ pub fn parse(json: &str) -> Result<Plan, String> {
     // architecture.64bit overrides the top-level field
     let field = |k: &str| if arch[k].is_null() { &m[k] } else { &arch[k] };
 
-    let version = m["version"].as_str().ok_or("manifest has no version")?.to_string();
+    let version = m["version"]
+        .as_str()
+        .ok_or("manifest has no version")?
+        .to_string();
 
     let raw_url = one(field("url"), "url")?.ok_or("manifest has no url")?;
     if !raw_url.starts_with("https://") {
@@ -59,7 +66,16 @@ pub fn parse(json: &str) -> Result<Plan, String> {
     // scoop's url#/name.exe syntax renames the download
     let (url, file_name) = match raw_url.split_once("#/") {
         Some((url, name)) => (url, name),
-        None => (raw_url, raw_url.rsplit('/').next().unwrap_or_default().split('?').next().unwrap_or_default()),
+        None => (
+            raw_url,
+            raw_url
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .split('?')
+                .next()
+                .unwrap_or_default(),
+        ),
     };
     let file_name = plain_name(file_name)?;
     let lower = file_name.to_ascii_lowercase();
@@ -72,28 +88,45 @@ pub fn parse(json: &str) -> Result<Plan, String> {
     };
 
     let hash = one(field("hash"), "hash")?.ok_or("manifest has no hash")?;
-    let sha256 = hash.strip_prefix("sha256:").unwrap_or(hash).to_ascii_lowercase();
+    let sha256 = hash
+        .strip_prefix("sha256:")
+        .unwrap_or(hash)
+        .to_ascii_lowercase();
     if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("hash {hash} is not a sha256"));
     }
 
-    let extract_dir = one(field("extract_dir"), "extract_dir")?.map(rel_path).transpose()?;
+    let extract_dir = one(field("extract_dir"), "extract_dir")?
+        .map(rel_path)
+        .transpose()?;
 
     let bins = strings_or_lists(field("bin"), "bin")?
         .into_iter()
         .map(|entry| match entry.as_slice() {
-            [exe] => Ok(Bin { exe: rel_path(exe)?, alias: None }),
-            [exe, alias] => Ok(Bin { exe: rel_path(exe)?, alias: Some(plain_name(alias)?.to_string()) }),
-            _ => Err(format!("bin entry {entry:?} passes arguments, which is not supported")),
+            [exe] => Ok(Bin {
+                exe: rel_path(exe)?,
+                alias: None,
+            }),
+            [exe, alias] => Ok(Bin {
+                exe: rel_path(exe)?,
+                alias: Some(plain_name(alias)?.to_string()),
+            }),
+            _ => Err(format!(
+                "bin entry {entry:?} passes arguments, which is not supported"
+            )),
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut path_dirs: Vec<PathBuf> = Vec::new();
-    let bin_dirs = bins.iter().map(|b| Ok(b.exe.parent().unwrap_or(Path::new("")).to_path_buf()));
-    let env_dirs = strings_or_lists(field("env_add_path"), "env_add_path")?.into_iter().map(|e| match e.as_slice() {
-        [dir] => rel_path(dir),
-        _ => Err("env_add_path entries must be strings".to_string()),
-    });
+    let bin_dirs = bins
+        .iter()
+        .map(|b| Ok(b.exe.parent().unwrap_or(Path::new("")).to_path_buf()));
+    let env_dirs = strings_or_lists(field("env_add_path"), "env_add_path")?
+        .into_iter()
+        .map(|e| match e.as_slice() {
+            [dir] => rel_path(dir),
+            _ => Err("env_add_path entries must be strings".to_string()),
+        });
     for dir in bin_dirs.chain(env_dirs) {
         let dir = dir?;
         if !path_dirs.contains(&dir) {
@@ -101,7 +134,16 @@ pub fn parse(json: &str) -> Result<Plan, String> {
         }
     }
 
-    Ok(Plan { version, url: url.to_string(), file_name: file_name.to_string(), kind, sha256, extract_dir, bins, path_dirs })
+    Ok(Plan {
+        version,
+        url: url.to_string(),
+        file_name: file_name.to_string(),
+        kind,
+        sha256,
+        extract_dir,
+        bins,
+        path_dirs,
+    })
 }
 
 /// A string, or an array holding exactly one string
@@ -124,7 +166,10 @@ fn strings_or_lists(v: &Value, name: &str) -> Result<Vec<Vec<String>>, String> {
     match v {
         Value::Null => Ok(vec![]),
         Value::String(s) => Ok(vec![vec![s.clone()]]),
-        Value::Array(items) => items.iter().map(|i| as_list(i).ok_or(format!("unexpected {name} entry {i}"))).collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|i| as_list(i).ok_or(format!("unexpected {name} entry {i}")))
+            .collect(),
         _ => Err(format!("unexpected {name} {v}")),
     }
 }
@@ -175,7 +220,13 @@ mod tests {
         assert_eq!(plan.file_name, "tool-1.2.3-x64.zip");
         assert_eq!(plan.sha256, HASH.to_lowercase());
         assert_eq!(plan.extract_dir, Some(PathBuf::from("tool-1.2.3")));
-        assert_eq!(plan.bins[1], Bin { exe: PathBuf::from("bin").join("tool.exe"), alias: Some("tl".into()) });
+        assert_eq!(
+            plan.bins[1],
+            Bin {
+                exe: PathBuf::from("bin").join("tool.exe"),
+                alias: Some("tl".into())
+            }
+        );
         assert_eq!(plan.path_dirs, vec![PathBuf::from("bin"), PathBuf::new()]);
     }
 
@@ -194,7 +245,9 @@ mod tests {
     #[test]
     fn rejects_what_fwin_cannot_install_safely() {
         let with = |extra: &str| {
-            parse(&format!(r#"{{ "version": "1", "url": "https://example.com/a.zip", "hash": "{HASH}" {extra} }}"#))
+            parse(&format!(
+                r#"{{ "version": "1", "url": "https://example.com/a.zip", "hash": "{HASH}" {extra} }}"#
+            ))
         };
         assert!(with("").is_ok());
         assert!(with(r#", "bin": "..\\evil.exe""#).is_err());
@@ -202,9 +255,22 @@ mod tests {
         assert!(with(r#", "bin": [["a.exe", "..\\evil"]]"#).is_err());
         assert!(with(r#", "bin": [["a.exe", "a", "--flag"]]"#).is_err());
         assert!(with(r#", "extract_dir": "../up""#).is_err());
-        assert!(parse(r#"{ "version": "1", "url": "https://example.com/a.7z", "hash": "00" }"#).is_err());
-        assert!(parse(&format!(r#"{{ "version": "1", "url": "http://example.com/a.zip", "hash": "{HASH}" }}"#)).is_err());
-        assert!(parse(r#"{ "version": "1", "url": "https://example.com/a.zip", "hash": "sha512:abcd" }"#).is_err());
+        assert!(
+            parse(r#"{ "version": "1", "url": "https://example.com/a.7z", "hash": "00" }"#)
+                .is_err()
+        );
+        assert!(
+            parse(&format!(
+                r#"{{ "version": "1", "url": "http://example.com/a.zip", "hash": "{HASH}" }}"#
+            ))
+            .is_err()
+        );
+        assert!(
+            parse(
+                r#"{ "version": "1", "url": "https://example.com/a.zip", "hash": "sha512:abcd" }"#
+            )
+            .is_err()
+        );
     }
 
     /// Resolves every catalog entry against the live scoop buckets. Run with: cargo test -- --ignored
@@ -216,7 +282,9 @@ mod tests {
             .iter()
             .filter_map(|p| {
                 let json = crate::install::get_string(&http, &url(&p.manifest).unwrap());
-                json.and_then(|j| parse(&j)).err().map(|e| format!("{}: {e}", p.manifest))
+                json.and_then(|j| parse(&j))
+                    .err()
+                    .map(|e| format!("{}: {e}", p.manifest))
             })
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");

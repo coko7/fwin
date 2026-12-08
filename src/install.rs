@@ -33,7 +33,11 @@ impl<T, E: Display> Context<T> for Result<T, E> {
 pub fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         // Windows certificate store, so TLS-inspecting corporate proxies keep working
-        .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .timeout_connect(Some(Duration::from_secs(30)))
         .user_agent(concat!("fwin/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -41,11 +45,16 @@ pub fn http_agent() -> ureq::Agent {
 }
 
 pub fn get_string(http: &ureq::Agent, url: &str) -> Result<String, String> {
-    http.get(url).call().and_then(|mut r| r.body_mut().read_to_string()).ctx(url)
+    http.get(url)
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string())
+        .ctx(url)
 }
 
 pub fn find_on_path(exe: &str) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(exe)).find(|p| p.is_file())
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|dir| dir.join(exe))
+        .find(|p| p.is_file())
 }
 
 /// Installs pkg into apps\<app> unless it is already there or on PATH. Returns the folders to put on PATH.
@@ -53,18 +62,31 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
     let dir = apps.join(pkg.app());
     if dir.exists() {
         println!("{} is already installed, skipping.", pkg.name);
-        let receipt = fs::read_to_string(dir.join(RECEIPT)).ctx(format!("{} has no {RECEIPT}", dir.display()))?;
+        let receipt = fs::read_to_string(dir.join(RECEIPT))
+            .ctx(format!("{} has no {RECEIPT}", dir.display()))?;
         let receipt: Receipt = serde_json::from_str(&receipt).ctx(dir.join(RECEIPT).display())?;
         return Ok(receipt.path.iter().map(|p| join(&dir, p)).collect());
     }
 
     let plan = manifest::parse(&get_string(http, &manifest::url(&pkg.manifest)?)?)?;
 
-    let exe = plan.bins.first().and_then(|b| b.exe.file_name()).map(|n| n.to_string_lossy().into_owned());
-    let exe = exe.or_else(|| pkg.shell_init.as_ref().map(|i| format!("{}.exe", i.command)));
+    let exe = plan
+        .bins
+        .first()
+        .and_then(|b| b.exe.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    let exe = exe.or_else(|| {
+        pkg.shell_init
+            .as_ref()
+            .map(|i| format!("{}.exe", i.command))
+    });
     // shortcut: only searches this process's PATH, a stale session misses tools installed since it started
     if let Some(found) = exe.and_then(|e| find_on_path(&e)) {
-        println!("{} is already on PATH ({}), skipping.", pkg.name, found.display());
+        println!(
+            "{} is already on PATH ({}), skipping.",
+            pkg.name,
+            found.display()
+        );
         return Ok(vec![]);
     }
 
@@ -77,17 +99,29 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
 
     let content = match plan.kind {
         Kind::Exe => {
-            download(http, &plan.url, &plan.sha256, &staging.join(&plan.file_name))?;
+            download(
+                http,
+                &plan.url,
+                &plan.sha256,
+                &staging.join(&plan.file_name),
+            )?;
             staging.clone()
         }
         Kind::Zip => {
             let archive = apps.join(format!("{}.download", pkg.app()));
-            let extracted = download(http, &plan.url, &plan.sha256, &archive).and_then(|()| extract(&archive, &staging));
+            let extracted = download(http, &plan.url, &plan.sha256, &archive)
+                .and_then(|()| extract(&archive, &staging));
             let _ = fs::remove_file(&archive);
             extracted?;
-            let content = plan.extract_dir.as_ref().map_or(staging.clone(), |d| staging.join(d));
+            let content = plan
+                .extract_dir
+                .as_ref()
+                .map_or(staging.clone(), |d| staging.join(d));
             if !content.is_dir() {
-                return Err(format!("archive has no folder {}", plan.extract_dir.unwrap_or_default().display()));
+                return Err(format!(
+                    "archive has no folder {}",
+                    plan.extract_dir.unwrap_or_default().display()
+                ));
             }
             content
         }
@@ -96,7 +130,11 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
     for bin in &plan.bins {
         let exe = content.join(&bin.exe);
         if !exe.is_file() {
-            eprintln!("warning: {} has no {}, skipping it", pkg.name, bin.exe.display());
+            eprintln!(
+                "warning: {} has no {}, skipping it",
+                pkg.name,
+                bin.exe.display()
+            );
             continue;
         }
         if let Some(alias) = &bin.alias {
@@ -107,8 +145,15 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
         }
     }
 
-    let receipt = Receipt { version: plan.version, path: plan.path_dirs };
-    fs::write(content.join(RECEIPT), serde_json::to_string_pretty(&receipt).unwrap()).ctx(content.display())?;
+    let receipt = Receipt {
+        version: plan.version,
+        path: plan.path_dirs,
+    };
+    fs::write(
+        content.join(RECEIPT),
+        serde_json::to_string_pretty(&receipt).unwrap(),
+    )
+    .ctx(content.display())?;
     rename(&content, &dir).ctx(format!("move {} to {}", content.display(), dir.display()))?;
     remove_dir(&staging)?;
 
@@ -117,7 +162,11 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
 
 /// Joins without adding a trailing \ for the app folder itself
 fn join(dir: &Path, rel: &Path) -> PathBuf {
-    if rel.as_os_str().is_empty() { dir.to_path_buf() } else { dir.join(rel) }
+    if rel.as_os_str().is_empty() {
+        dir.to_path_buf()
+    } else {
+        dir.join(rel)
+    }
 }
 
 fn download(http: &ureq::Agent, url: &str, sha256: &str, to: &Path) -> Result<(), String> {
@@ -136,10 +185,16 @@ fn download(http: &ureq::Agent, url: &str, sha256: &str, to: &Path) -> Result<()
     }
     drop(file);
 
-    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if actual != sha256 {
         let _ = fs::remove_file(to);
-        return Err(format!("{url} does not match its manifest hash (expected {sha256}, got {actual})"));
+        return Err(format!(
+            "{url} does not match its manifest hash (expected {sha256}, got {actual})"
+        ));
     }
     Ok(())
 }
@@ -147,7 +202,9 @@ fn download(http: &ureq::Agent, url: &str, sha256: &str, to: &Path) -> Result<()
 fn extract(archive: &Path, to: &Path) -> Result<(), String> {
     let file = File::open(archive).ctx(archive.display())?;
     // extract() keeps every entry inside `to`, see ZipFile::enclosed_name
-    zip::ZipArchive::new(BufReader::new(file)).and_then(|mut z| z.extract(to)).ctx(format!("extract {}", archive.display()))
+    zip::ZipArchive::new(BufReader::new(file))
+        .and_then(|mut z| z.extract(to))
+        .ctx(format!("extract {}", archive.display()))
 }
 
 fn remove_dir(dir: &Path) -> Result<(), String> {
