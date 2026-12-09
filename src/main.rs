@@ -12,6 +12,8 @@ mod catalog;
 mod install;
 mod manifest;
 mod profile;
+// Outside Windows (development and tests), the registry PATH and Documents folder are stand-ins
+#[cfg_attr(not(windows), path = "sys_dev.rs")]
 mod sys;
 
 use catalog::Package;
@@ -50,12 +52,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, String> {
-    let local = env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
-    let root = PathBuf::from(local).join("fwin");
+    // Always set on Windows. Outside Windows, only install needs it, so --help and list still work.
+    let root = env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("fwin"));
     // fwin.ps1 installs fwin here: keep it on PATH so `fwin` works in new shells.
     // Before parsing arguments, so a first run with only --help or --version does it too.
-    let bin = root.join("bin");
-    if bin.join("fwin.exe").is_file() {
+    let bin = root.as_ref().map(|root| root.join("bin"));
+    if let Some(bin) = bin.filter(|bin| bin.join("fwin.exe").is_file()) {
         match sys::add_to_user_path(&[bin]) {
             Ok(added) => added
                 .iter()
@@ -81,6 +83,7 @@ fn run() -> Result<ExitCode, String> {
         }
         Command::Install { yes, all, names } => (yes, all, names),
     };
+    let root = root.ok_or("LOCALAPPDATA is not set")?;
 
     let catalog = catalog::load();
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();

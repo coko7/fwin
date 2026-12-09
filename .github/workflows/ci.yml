@@ -7,8 +7,11 @@ on:
 
 jobs:
   test:
-    # Windows Server, like the machines fwin targets
-    runs-on: windows-2022
+    strategy:
+      matrix:
+        # Windows Server, like the machines fwin targets, and Linux, where fwin builds for development
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check
