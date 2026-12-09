@@ -58,7 +58,8 @@ fwin install --yes ripgrep fd bat
 - Tools already on your `PATH` are skipped, so nothing gets installed twice.
 - Optionally sets up shell integrations (starship, zoxide, ...) in a managed block of your PowerShell profiles.
 
-To uninstall a tool, delete its folder in `%LOCALAPPDATA%\fwin\apps` and its entry in your user `PATH`.
+`fwin list --installed` shows the tools fwin installed, and `fwin uninstall <tool>` removes one (folder and `PATH` entry).
+Tools fwin skipped because they were already on your `PATH` are left alone.
 To uninstall fwin itself, delete `%LOCALAPPDATA%\fwin` and its entries in your user `PATH`.
 
 ## 🐛 Issues

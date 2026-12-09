@@ -20,23 +20,27 @@ use catalog::Package;
 use inquire::InquireError;
 use install::Context;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs, io};
 
 const HELP: &str = r"fwin: installs decent CLI tools on Windows, no package manager needed.
 
 Usage:
-  fwin install [NAME...]  install the named packages, or pick them in a list
-  fwin list               show the available packages
-  fwin -h, --help         show this help
-  fwin -V, --version      show the version
+  fwin install [NAME...]    install the named packages, or pick them in a list
+  fwin uninstall [NAME...]  uninstall the named packages, or pick them in a list
+  fwin list                 show the available packages
+  fwin -h, --help           show this help
+  fwin -V, --version        show the version
 
-Aliases: i and ins for install, l and ls for list.
+Aliases: i and ins for install, rm and remove for uninstall, l and ls for list.
 
-Install options:
-  --all      install every package
+Install and uninstall options:
+  --all      install every package (install only)
   -y, --yes  do not ask for confirmation (required without a terminal)
+
+List options:
+  --installed  show only the packages fwin installed, with their version
 
 Tools go to %LOCALAPPDATA%\fwin\apps, and each one gets an entry in your user PATH.
 ";
@@ -75,7 +79,7 @@ fn run() -> Result<ExitCode, String> {
             println!("fwin {}", env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
-        Command::List => {
+        Command::List { installed: false } => {
             // Sorted here, not in packages.jsonc: its order is the order of the profile snippets
             let mut catalog = catalog::load();
             catalog.sort_by_key(|p| p.app().to_lowercase());
@@ -83,6 +87,27 @@ fn run() -> Result<ExitCode, String> {
                 .iter()
                 .for_each(|p| println!("{:<15} {}", p.app(), p.description));
             return Ok(ExitCode::SUCCESS);
+        }
+        Command::List { installed: true } => {
+            let apps = root.ok_or("LOCALAPPDATA is not set")?.join("apps");
+            let mut catalog = catalog::load();
+            catalog.sort_by_key(|p| p.app().to_lowercase());
+            let installed: Vec<&Package> = catalog
+                .iter()
+                .filter(|p| apps.join(p.app()).is_dir())
+                .collect();
+            if installed.is_empty() {
+                println!("No package installed by fwin.");
+            }
+            for p in installed {
+                let version =
+                    install::receipt(&apps.join(p.app())).map_or("?".into(), |r| r.version);
+                println!("{:<15} {version}", p.app());
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Uninstall { yes, names } => {
+            return uninstall(&root.ok_or("LOCALAPPDATA is not set")?, yes, &names);
         }
         Command::Install { yes, all, names } => (yes, all, names),
     };
@@ -96,32 +121,9 @@ fn run() -> Result<ExitCode, String> {
         }
         catalog.iter().collect()
     } else if !names.is_empty() {
-        let unknown: Vec<&str> = names
-            .iter()
-            .filter(|n| !catalog.iter().any(|p| p.matches(n)))
-            .map(|n| n.as_str())
-            .collect();
-        if !unknown.is_empty() {
-            return Err(format!(
-                "unknown package(s): {}, see fwin list",
-                unknown.join(", ")
-            ));
-        }
-        catalog
-            .iter()
-            .filter(|p| names.iter().any(|n| p.matches(n)))
-            .collect()
+        by_name(&catalog, &names)?
     } else if interactive {
-        let mut options: Vec<&Package> = catalog.iter().collect();
-        options.sort_by_key(|p| p.name.to_lowercase());
-        match inquire::MultiSelect::new("Select packages to install:", options)
-            .with_page_size(15)
-            .prompt()
-        {
-            Ok(picked) => picked,
-            Err(InquireError::OperationCanceled) => vec![],
-            Err(e) => return prompt_error(e),
-        }
+        pick("Select packages to install:", catalog.iter().collect())?
     } else {
         return Err(
             "no terminal to pick packages in: pass package names (see fwin list) or --all, with --yes"
@@ -134,16 +136,9 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    if !yes {
-        if !interactive {
-            return Err("no terminal to confirm in: pass --yes".into());
-        }
-        println!("\nAbout to install:");
-        selected.iter().for_each(|p| println!("  - {}", p.name));
-        if !confirm("Proceed?")? {
-            println!("Aborted.");
-            return Ok(ExitCode::SUCCESS);
-        }
+    if !approve("install", &selected, yes, interactive)? {
+        println!("Aborted.");
+        return Ok(ExitCode::SUCCESS);
     }
 
     let apps = root.join("apps");
@@ -200,6 +195,120 @@ fn run() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn uninstall(root: &Path, yes: bool, names: &[String]) -> Result<ExitCode, String> {
+    let apps = root.join("apps");
+    let catalog = catalog::load();
+    let installed = |p: &&Package| apps.join(p.app()).is_dir();
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let selected: Vec<&Package> = if !names.is_empty() {
+        let (selected, others): (Vec<&Package>, _) =
+            by_name(&catalog, names)?.into_iter().partition(installed);
+        // Installed some other way (scoop, winget, by hand) or not at all: not fwin's to remove
+        others
+            .iter()
+            .for_each(|p| println!("{} was not installed by fwin, leaving it alone.", p.name));
+        selected
+    } else if interactive {
+        pick(
+            "Select packages to uninstall:",
+            catalog.iter().filter(installed).collect(),
+        )?
+    } else {
+        return Err(
+            "no terminal to pick packages in: pass package names (see fwin list --installed), with --yes"
+                .into(),
+        );
+    };
+
+    if selected.is_empty() {
+        println!("Nothing to uninstall.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !approve("uninstall", &selected, yes, interactive)? {
+        println!("Aborted.");
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut path_dirs = Vec::new();
+    let mut failed = Vec::new();
+    for pkg in &selected {
+        match install::uninstall(&apps, pkg) {
+            Ok(dirs) => {
+                println!("Uninstalled {}.", pkg.name);
+                path_dirs.extend(dirs);
+            }
+            Err(e) => {
+                eprintln!("error: could not uninstall {}: {e}", pkg.name);
+                failed.push(pkg.name.as_str());
+            }
+        }
+    }
+
+    let removed = sys::remove_from_user_path(&path_dirs).ctx("update user PATH")?;
+    if !removed.is_empty() {
+        println!("\nRemoved from your user PATH:");
+        removed.iter().for_each(|d| println!("  {d}"));
+    }
+
+    if !failed.is_empty() {
+        eprintln!("\nFailed: {}", failed.join(", "));
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The catalog packages matching `names`, in catalog order
+fn by_name<'a>(catalog: &'a [Package], names: &[String]) -> Result<Vec<&'a Package>, String> {
+    let unknown: Vec<&str> = names
+        .iter()
+        .filter(|n| !catalog.iter().any(|p| p.matches(n)))
+        .map(|n| n.as_str())
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown package(s): {}, see fwin list",
+            unknown.join(", ")
+        ));
+    }
+    Ok(catalog
+        .iter()
+        .filter(|p| names.iter().any(|n| p.matches(n)))
+        .collect())
+}
+
+fn pick<'a>(prompt: &str, mut options: Vec<&'a Package>) -> Result<Vec<&'a Package>, String> {
+    if options.is_empty() {
+        return Ok(options);
+    }
+    options.sort_by_key(|p| p.name.to_lowercase());
+    match inquire::MultiSelect::new(prompt, options)
+        .with_page_size(15)
+        .prompt()
+    {
+        Ok(picked) => Ok(picked),
+        Err(InquireError::OperationCanceled) => Ok(vec![]),
+        Err(e) => prompt_error(e),
+    }
+}
+
+/// Shows what is about to happen and asks, unless --yes
+fn approve(
+    verb: &str,
+    selected: &[&Package],
+    yes: bool,
+    interactive: bool,
+) -> Result<bool, String> {
+    if yes {
+        return Ok(true);
+    }
+    if !interactive {
+        return Err("no terminal to confirm in: pass --yes".into());
+    }
+    println!("\nAbout to {verb}:");
+    selected.iter().for_each(|p| println!("  - {}", p.name));
+    confirm("Proceed?")
+}
+
 fn confirm(question: &str) -> Result<bool, String> {
     match inquire::Confirm::new(question).with_default(true).prompt() {
         Ok(answer) => Ok(answer),
@@ -220,10 +329,16 @@ fn prompt_error<T>(e: InquireError) -> Result<T, String> {
 enum Command {
     Help,
     Version,
-    List,
+    List {
+        installed: bool,
+    },
     Install {
         yes: bool,
         all: bool,
+        names: Vec<String>,
+    },
+    Uninstall {
+        yes: bool,
         names: Vec<String>,
     },
 }
@@ -233,10 +348,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut command = match args.next().as_deref() {
         None | Some("-h" | "--help") => return Ok(Command::Help),
         Some("-V" | "--version") => return Ok(Command::Version),
-        Some("l" | "ls" | "list") => Command::List,
+        Some("l" | "ls" | "list") => Command::List { installed: false },
         Some("i" | "ins" | "install") => Command::Install {
             yes: false,
             all: false,
+            names: Vec::new(),
+        },
+        Some("rm" | "remove" | "uninstall") => Command::Uninstall {
+            yes: false,
             names: Vec::new(),
         },
         Some(other) => return Err(format!("unknown command {other}, see fwin --help")),
@@ -244,9 +363,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     for arg in args {
         match (&mut command, arg.as_str()) {
             (_, "-h" | "--help") => return Ok(Command::Help),
-            (Command::Install { yes, .. }, "-y" | "--yes") => *yes = true,
+            (Command::Install { yes, .. } | Command::Uninstall { yes, .. }, "-y" | "--yes") => {
+                *yes = true
+            }
             (Command::Install { all, .. }, "--all") => *all = true,
-            (Command::Install { names, .. }, name) if !name.starts_with('-') => {
+            (Command::List { installed }, "--installed") => *installed = true,
+            (Command::Install { names, .. } | Command::Uninstall { names, .. }, name)
+                if !name.starts_with('-') =>
+            {
                 names.push(name.to_string())
             }
             _ => return Err(format!("unexpected argument {arg}, see fwin --help")),
@@ -273,7 +397,20 @@ mod tests {
         assert_eq!(parse_str(""), Ok(Command::Help));
         assert_eq!(parse_str("-V"), Ok(Command::Version));
         for list in ["l", "ls", "list"] {
-            assert_eq!(parse_str(list), Ok(Command::List));
+            assert_eq!(parse_str(list), Ok(Command::List { installed: false }));
+        }
+        assert_eq!(
+            parse_str("ls --installed"),
+            Ok(Command::List { installed: true })
+        );
+        for cmd in ["rm", "remove", "uninstall"] {
+            assert_eq!(
+                parse_str(&format!("{cmd} -y rg fd")),
+                Ok(Command::Uninstall {
+                    yes: true,
+                    names: vec!["rg".into(), "fd".into()]
+                })
+            );
         }
         for cmd in ["i", "ins", "install"] {
             assert_eq!(parse_str(cmd), install(false, false, &[]));
@@ -293,7 +430,10 @@ mod tests {
             "--yes install",
             "list rg",
             "list --yes",
+            "list --installed rg",
             "install --nope",
+            "uninstall --all",
+            "install --installed",
         ] {
             assert!(parse_str(args).is_err(), "{args} should be rejected");
         }
