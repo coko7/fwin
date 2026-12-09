@@ -14,10 +14,17 @@ use ureq::tls::{RootCerts, TlsConfig};
 const RECEIPT: &str = "fwin.json";
 
 #[derive(Serialize, Deserialize)]
-struct Receipt {
-    version: String,
+pub struct Receipt {
+    pub version: String,
     /// Relative to the app folder
-    path: Vec<PathBuf>,
+    pub path: Vec<PathBuf>,
+}
+
+/// The receipt of the app installed in `dir`
+pub fn receipt(dir: &Path) -> Result<Receipt, String> {
+    let file = dir.join(RECEIPT);
+    let json = fs::read_to_string(&file).ctx(format!("{} has no {RECEIPT}", dir.display()))?;
+    serde_json::from_str(&json).ctx(file.display())
 }
 
 pub trait Context<T> {
@@ -62,10 +69,7 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
     let dir = apps.join(pkg.app());
     if dir.exists() {
         println!("{} is already installed, skipping.", pkg.name);
-        let receipt = fs::read_to_string(dir.join(RECEIPT))
-            .ctx(format!("{} has no {RECEIPT}", dir.display()))?;
-        let receipt: Receipt = serde_json::from_str(&receipt).ctx(dir.join(RECEIPT).display())?;
-        return Ok(receipt.path.iter().map(|p| join(&dir, p)).collect());
+        return Ok(receipt(&dir)?.path.iter().map(|p| join(&dir, p)).collect());
     }
 
     let plan = manifest::parse(&get_string(http, &manifest::url(&pkg.manifest)?)?)?;
@@ -160,6 +164,42 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
     Ok(receipt.path.iter().map(|p| join(&dir, p)).collect())
 }
 
+/// Removes apps\<app>. Returns the folders to take off PATH.
+pub fn uninstall(apps: &Path, pkg: &Package) -> Result<Vec<PathBuf>, String> {
+    let dir = apps.join(pkg.app());
+    // Without a readable receipt, the app folder itself is the only PATH entry fwin can know of
+    let path_dirs = match receipt(&dir) {
+        Ok(r) => r.path.iter().map(|p| join(&dir, p)).collect(),
+        Err(_) => vec![dir.clone()],
+    };
+    // Windows lets a folder be moved while a program in it runs, but not deleted: check first, so nothing is half deleted
+    if let Some(file) = in_use(&dir) {
+        return Err(format!("{} is in use, close it and retry", file.display()));
+    }
+    // Moved aside first, so a file opened in the meantime cannot leave a half deleted app in place
+    let trash = apps.join(format!("{}.rm", pkg.app()));
+    remove_dir(&trash)?;
+    rename(&dir, &trash).ctx(format!("move {}", dir.display()))?;
+    if let Err(e) = remove_dir(&trash) {
+        eprintln!("warning: could not delete {e}");
+    }
+    Ok(path_dirs)
+}
+
+/// The first file under `dir` that a running program holds, such as its exe or a loaded DLL
+fn in_use(dir: &Path) -> Option<PathBuf> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return in_use(&path);
+        }
+        let err = fs::OpenOptions::new().write(true).open(&path).err()?;
+        // Read-only files fail with access denied instead, which is no sign of use
+        (err.raw_os_error() == Some(ERROR_SHARING_VIOLATION)).then_some(path)
+    })
+}
+
 /// Joins without adding a trailing \ for the app folder itself
 fn join(dir: &Path, rel: &Path) -> PathBuf {
     if rel.as_os_str().is_empty() {
@@ -225,4 +265,35 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_returns_receipt_path_dirs_and_removes_the_folder() {
+        let apps = env::temp_dir().join(format!("fwin-test-uninstall-{}", std::process::id()));
+        let catalog = crate::catalog::load();
+        let (with, without) = (&catalog[0], &catalog[1]);
+        for pkg in [with, without] {
+            fs::create_dir_all(apps.join(pkg.app()).join("bin")).unwrap();
+        }
+        fs::write(
+            apps.join(with.app()).join(RECEIPT),
+            r#"{"version": "1.0", "path": ["bin"]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            uninstall(&apps, with),
+            Ok(vec![apps.join(with.app()).join("bin")])
+        );
+        assert_eq!(
+            uninstall(&apps, without),
+            Ok(vec![apps.join(without.app())])
+        );
+        assert_eq!(fs::read_dir(&apps).unwrap().count(), 0);
+        fs::remove_dir(&apps).unwrap();
+    }
 }

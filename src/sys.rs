@@ -16,6 +16,16 @@ use winreg::types::{FromRegValue, ToRegValue};
 
 /// Appends the missing dirs to the user PATH. Returns the dirs it added.
 pub fn add_to_user_path(dirs: &[PathBuf]) -> io::Result<Vec<String>> {
+    update_user_path(|path| path_with(path, dirs))
+}
+
+/// Removes the dirs from the user PATH. Returns the entries it removed.
+pub fn remove_from_user_path(dirs: &[PathBuf]) -> io::Result<Vec<String>> {
+    update_user_path(|path| path_without(path, dirs))
+}
+
+/// Rewrites the user PATH with `edit`, which returns the new value and the entries it added or removed
+fn update_user_path(edit: impl FnOnce(&str) -> (String, Vec<String>)) -> io::Result<Vec<String>> {
     let env = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)?;
     let (old, vtype) = match env.get_raw_value("Path") {
@@ -32,20 +42,24 @@ pub fn add_to_user_path(dirs: &[PathBuf]) -> io::Result<Vec<String>> {
         Err(e) => return Err(e),
     };
 
-    let (new, added) = path_with(&old, dirs);
-    if !added.is_empty() {
+    let (new, changed) = edit(&old);
+    if !changed.is_empty() {
         // Keep the value type: REG_EXPAND_SZ entries like %USERPROFILE%\bin must stay unexpanded
         let mut value = new.to_reg_value();
         value.vtype = vtype;
         env.set_raw_value("Path", &value)?;
         broadcast_env_change();
     }
-    Ok(added)
+    Ok(changed)
+}
+
+/// PATH entries compare case-insensitively, with or without a trailing \
+fn norm(entry: &str) -> String {
+    entry.trim().trim_end_matches('\\').to_lowercase()
 }
 
 /// `path` with the missing `dirs` appended. Existing entries are kept as they are.
 fn path_with(path: &str, dirs: &[PathBuf]) -> (String, Vec<String>) {
-    let norm = |s: &str| s.trim().trim_end_matches('\\').to_lowercase();
     let mut out = path.trim_end_matches(';').to_string();
     let mut added = Vec::new();
     for dir in dirs {
@@ -59,6 +73,17 @@ fn path_with(path: &str, dirs: &[PathBuf]) -> (String, Vec<String>) {
         }
     }
     (out, added)
+}
+
+/// `path` without the entries matching `dirs`. Other entries are kept as they are.
+fn path_without(path: &str, dirs: &[PathBuf]) -> (String, Vec<String>) {
+    let dirs: Vec<String> = dirs.iter().map(|d| norm(&d.to_string_lossy())).collect();
+    let (removed, kept): (Vec<&str>, Vec<&str>) =
+        path.split(';').partition(|e| dirs.contains(&norm(e)));
+    (
+        kept.join(";"),
+        removed.into_iter().map(String::from).collect(),
+    )
 }
 
 /// Tells Explorer the environment changed, so apps started from it see the new PATH.
@@ -126,5 +151,18 @@ mod tests {
             )
         );
         assert!(path_with(&path, &dirs).1.is_empty());
+    }
+
+    #[test]
+    fn removes_only_matching_dirs_and_keeps_the_rest() {
+        let dirs = [PathBuf::from(r"C:\fwin\apps\rg")];
+        let (path, removed) = path_without(
+            r"%USERPROFILE%\bin;C:\FWIN\apps\rg\;C:\fwin\apps\rg2;",
+            &dirs,
+        );
+        assert_eq!(path, r"%USERPROFILE%\bin;C:\fwin\apps\rg2;");
+        assert_eq!(removed, [r"C:\FWIN\apps\rg\"]);
+        assert!(path_without(&path, &dirs).1.is_empty());
+        assert_eq!(path_without("", &dirs), (String::new(), vec![]));
     }
 }

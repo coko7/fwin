@@ -9,6 +9,10 @@ pub fn add_to_user_path(_dirs: &[PathBuf]) -> io::Result<Vec<String>> {
     Ok(Vec::new())
 }
 
+pub fn remove_from_user_path(_dirs: &[PathBuf]) -> io::Result<Vec<String>> {
+    Ok(Vec::new())
+}
+
 /// PowerShell profiles go to $LOCALAPPDATA/Documents, next to the apps folder
 pub fn documents_dir() -> io::Result<PathBuf> {
     let local =
