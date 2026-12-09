@@ -29,18 +29,20 @@ const HELP: &str = r"fwin: installs decent CLI tools on Windows, no package mana
 Usage:
   fwin install [NAME...]    install the named packages, or pick them in a list
   fwin uninstall [NAME...]  uninstall the named packages, or pick them in a list
+  fwin upgrade [NAME...]    upgrade the named packages, or all of them, if outdated
   fwin list                 show the available packages
   fwin -h, --help           show this help
   fwin -V, --version        show the version
 
-Aliases: i and ins for install, rm and remove for uninstall, l and ls for list.
+Aliases: i and ins for install, rm and remove for uninstall, up for upgrade, l and ls for list.
 
-Install and uninstall options:
+Install, uninstall and upgrade options:
   --all      install every package (install only)
   -y, --yes  do not ask for confirmation (required without a terminal)
 
 List options:
   -i, --installed  show only the packages fwin installed, with their version
+  -o, --outdated   show only the packages fwin installed that have a new version
 
 Tools go to %LOCALAPPDATA%\fwin\apps, and each one gets an entry in your user PATH.
 ";
@@ -79,7 +81,10 @@ fn run() -> Result<ExitCode, String> {
             println!("fwin {}", env!("CARGO_PKG_VERSION"));
             return Ok(ExitCode::SUCCESS);
         }
-        Command::List { installed: false } => {
+        Command::List {
+            installed: false,
+            outdated: false,
+        } => {
             // Sorted here, not in packages.jsonc: its order is the order of the profile snippets
             let mut catalog = catalog::load();
             catalog.sort_by_key(|p| p.app().to_lowercase());
@@ -88,7 +93,32 @@ fn run() -> Result<ExitCode, String> {
                 .for_each(|p| println!("{:<15} {}", p.app(), p.description));
             return Ok(ExitCode::SUCCESS);
         }
-        Command::List { installed: true } => {
+        Command::List { outdated: true, .. } => {
+            let apps = root.ok_or("LOCALAPPDATA is not set")?.join("apps");
+            let mut catalog = catalog::load();
+            catalog.sort_by_key(|p| p.app().to_lowercase());
+            let installed: Vec<&Package> = catalog
+                .iter()
+                .filter(|p| apps.join(p.app()).is_dir())
+                .collect();
+            let (found, failed) = outdated(&install::http_agent(), &apps, &installed);
+            if installed.is_empty() {
+                println!("No package installed by fwin.");
+            } else if found.is_empty() && failed.is_empty() {
+                println!("Everything is up to date.");
+            }
+            for (p, old, plan) in &found {
+                println!("{:<15} {old} -> {}", p.app(), plan.version);
+            }
+            return Ok(if failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
+        }
+        Command::List {
+            installed: true, ..
+        } => {
             let apps = root.ok_or("LOCALAPPDATA is not set")?.join("apps");
             let mut catalog = catalog::load();
             catalog.sort_by_key(|p| p.app().to_lowercase());
@@ -108,6 +138,9 @@ fn run() -> Result<ExitCode, String> {
         }
         Command::Uninstall { yes, names } => {
             return uninstall(&root.ok_or("LOCALAPPDATA is not set")?, yes, &names);
+        }
+        Command::Upgrade { yes, names } => {
+            return upgrade(&root.ok_or("LOCALAPPDATA is not set")?, yes, &names);
         }
         Command::Install { yes, all, names } => (yes, all, names),
     };
@@ -136,7 +169,7 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    if !approve("install", &selected, yes, interactive)? {
+    if !approve("install", &names_of(&selected), yes, interactive)? {
         println!("Aborted.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -224,7 +257,7 @@ fn uninstall(root: &Path, yes: bool, names: &[String]) -> Result<ExitCode, Strin
         println!("Nothing to uninstall.");
         return Ok(ExitCode::SUCCESS);
     }
-    if !approve("uninstall", &selected, yes, interactive)? {
+    if !approve("uninstall", &names_of(&selected), yes, interactive)? {
         println!("Aborted.");
         return Ok(ExitCode::SUCCESS);
     }
@@ -255,6 +288,101 @@ fn uninstall(root: &Path, yes: bool, names: &[String]) -> Result<ExitCode, Strin
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn upgrade(root: &Path, yes: bool, names: &[String]) -> Result<ExitCode, String> {
+    let apps = root.join("apps");
+    let catalog = catalog::load();
+    let installed = |p: &&Package| apps.join(p.app()).is_dir();
+    let candidates: Vec<&Package> = if names.is_empty() {
+        catalog.iter().filter(installed).collect()
+    } else {
+        let (selected, others): (Vec<&Package>, _) =
+            by_name(&catalog, names)?.into_iter().partition(installed);
+        others
+            .iter()
+            .for_each(|p| println!("{} was not installed by fwin, leaving it alone.", p.name));
+        selected
+    };
+    if candidates.is_empty() {
+        println!("Nothing to upgrade.");
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let http = install::http_agent();
+    let (found, mut failed) = outdated(&http, &apps, &candidates);
+    if found.is_empty() && failed.is_empty() {
+        println!("Everything is up to date.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let lines: Vec<String> = found
+        .iter()
+        .map(|(p, old, plan)| format!("{} {old} -> {}", p.name, plan.version))
+        .collect();
+    if !found.is_empty() && !approve("upgrade", &lines, yes, interactive)? {
+        println!("Aborted.");
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut stale = Vec::new();
+    let mut path_dirs = Vec::new();
+    for (pkg, _, plan) in found {
+        match install::upgrade(&http, &apps, pkg, plan) {
+            Ok((old, new)) => {
+                stale.extend(old.into_iter().filter(|d| !new.contains(d)));
+                path_dirs.extend(new);
+            }
+            Err(e) => {
+                eprintln!("error: could not upgrade {}: {e}", pkg.name);
+                failed.push(pkg.name.as_str());
+            }
+        }
+    }
+
+    // A new version can put other folders on PATH than the old one
+    let removed = sys::remove_from_user_path(&stale).ctx("update user PATH")?;
+    if !removed.is_empty() {
+        println!("\nRemoved from your user PATH:");
+        removed.iter().for_each(|d| println!("  {d}"));
+    }
+    let added = sys::add_to_user_path(&path_dirs).ctx("update user PATH")?;
+    if !added.is_empty() {
+        println!("\nAdded to your user PATH:");
+        added.iter().for_each(|d| println!("  {d}"));
+    }
+
+    if !failed.is_empty() {
+        eprintln!("\nFailed: {}", failed.join(", "));
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The packages whose manifest has another version than the installed one, with the installed version and
+/// the new plan. Also returns the packages that could not be checked.
+fn outdated<'a>(
+    http: &ureq::Agent,
+    apps: &Path,
+    pkgs: &[&'a Package],
+) -> (Vec<(&'a Package, String, manifest::Plan)>, Vec<&'a str>) {
+    let mut found = Vec::new();
+    let mut failed = Vec::new();
+    for pkg in pkgs {
+        match install::check(http, apps, pkg) {
+            Ok(Some((old, plan))) => found.push((*pkg, old, plan)),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("error: could not check {}: {e}", pkg.name);
+                failed.push(pkg.name.as_str());
+            }
+        }
+    }
+    (found, failed)
+}
+
+fn names_of(pkgs: &[&Package]) -> Vec<String> {
+    pkgs.iter().map(|p| p.name.clone()).collect()
 }
 
 /// The catalog packages matching `names`, in catalog order
@@ -292,12 +420,7 @@ fn pick<'a>(prompt: &str, mut options: Vec<&'a Package>) -> Result<Vec<&'a Packa
 }
 
 /// Shows what is about to happen and asks, unless --yes
-fn approve(
-    verb: &str,
-    selected: &[&Package],
-    yes: bool,
-    interactive: bool,
-) -> Result<bool, String> {
+fn approve(verb: &str, items: &[String], yes: bool, interactive: bool) -> Result<bool, String> {
     if yes {
         return Ok(true);
     }
@@ -305,7 +428,7 @@ fn approve(
         return Err("no terminal to confirm in: pass --yes".into());
     }
     println!("\nAbout to {verb}:");
-    selected.iter().for_each(|p| println!("  - {}", p.name));
+    items.iter().for_each(|i| println!("  - {i}"));
     confirm("Proceed?")
 }
 
@@ -331,6 +454,7 @@ enum Command {
     Version,
     List {
         installed: bool,
+        outdated: bool,
     },
     Install {
         yes: bool,
@@ -341,6 +465,10 @@ enum Command {
         yes: bool,
         names: Vec<String>,
     },
+    Upgrade {
+        yes: bool,
+        names: Vec<String>,
+    },
 }
 
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
@@ -348,7 +476,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut command = match args.next().as_deref() {
         None | Some("-h" | "--help") => return Ok(Command::Help),
         Some("-V" | "--version") => return Ok(Command::Version),
-        Some("l" | "ls" | "list") => Command::List { installed: false },
+        Some("l" | "ls" | "list") => Command::List {
+            installed: false,
+            outdated: false,
+        },
         Some("i" | "ins" | "install") => Command::Install {
             yes: false,
             all: false,
@@ -358,21 +489,30 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
             yes: false,
             names: Vec::new(),
         },
+        Some("up" | "upgrade") => Command::Upgrade {
+            yes: false,
+            names: Vec::new(),
+        },
         Some(other) => return Err(format!("unknown command {other}, see fwin --help")),
     };
     for arg in args {
         match (&mut command, arg.as_str()) {
             (_, "-h" | "--help") => return Ok(Command::Help),
-            (Command::Install { yes, .. } | Command::Uninstall { yes, .. }, "-y" | "--yes") => {
-                *yes = true
-            }
+            (
+                Command::Install { yes, .. }
+                | Command::Uninstall { yes, .. }
+                | Command::Upgrade { yes, .. },
+                "-y" | "--yes",
+            ) => *yes = true,
             (Command::Install { all, .. }, "--all") => *all = true,
-            (Command::List { installed }, "-i" | "--installed") => *installed = true,
-            (Command::Install { names, .. } | Command::Uninstall { names, .. }, name)
-                if !name.starts_with('-') =>
-            {
-                names.push(name.to_string())
-            }
+            (Command::List { installed, .. }, "-i" | "--installed") => *installed = true,
+            (Command::List { outdated, .. }, "-o" | "--outdated") => *outdated = true,
+            (
+                Command::Install { names, .. }
+                | Command::Uninstall { names, .. }
+                | Command::Upgrade { names, .. },
+                name,
+            ) if !name.starts_with('-') => names.push(name.to_string()),
             _ => return Err(format!("unexpected argument {arg}, see fwin --help")),
         }
     }
@@ -396,21 +536,44 @@ mod tests {
     fn parses_commands_and_aliases() {
         assert_eq!(parse_str(""), Ok(Command::Help));
         assert_eq!(parse_str("-V"), Ok(Command::Version));
-        for list in ["l", "ls", "list"] {
-            assert_eq!(parse_str(list), Ok(Command::List { installed: false }));
+        let list = |installed, outdated| {
+            Ok(Command::List {
+                installed,
+                outdated,
+            })
+        };
+        for cmd in ["l", "ls", "list"] {
+            assert_eq!(parse_str(cmd), list(false, false));
         }
-        for installed in ["-i", "--installed"] {
-            assert_eq!(
-                parse_str(&format!("ls {installed}")),
-                Ok(Command::List { installed: true })
-            );
+        for flag in ["-i", "--installed"] {
+            assert_eq!(parse_str(&format!("ls {flag}")), list(true, false));
         }
+        for flag in ["-o", "--outdated"] {
+            assert_eq!(parse_str(&format!("ls {flag}")), list(false, true));
+        }
+        let rg_fd = || vec!["rg".to_string(), "fd".to_string()];
         for cmd in ["rm", "remove", "uninstall"] {
             assert_eq!(
                 parse_str(&format!("{cmd} -y rg fd")),
                 Ok(Command::Uninstall {
                     yes: true,
-                    names: vec!["rg".into(), "fd".into()]
+                    names: rg_fd()
+                })
+            );
+        }
+        for cmd in ["up", "upgrade"] {
+            assert_eq!(
+                parse_str(cmd),
+                Ok(Command::Upgrade {
+                    yes: false,
+                    names: vec![]
+                })
+            );
+            assert_eq!(
+                parse_str(&format!("{cmd} rg fd --yes")),
+                Ok(Command::Upgrade {
+                    yes: true,
+                    names: rg_fd()
                 })
             );
         }
@@ -435,7 +598,9 @@ mod tests {
             "list --installed rg",
             "install --nope",
             "uninstall --all",
+            "upgrade --all",
             "install --installed",
+            "upgrade --outdated",
         ] {
             assert!(parse_str(args).is_err(), "{args} should be rejected");
         }
