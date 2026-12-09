@@ -76,7 +76,10 @@ fn run() -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         Command::List => {
-            catalog::load()
+            // Sorted here, not in packages.jsonc: its order is the order of the profile snippets
+            let mut catalog = catalog::load();
+            catalog.sort_by_key(|p| p.app().to_lowercase());
+            catalog
                 .iter()
                 .for_each(|p| println!("{:<15} {}", p.app(), p.description));
             return Ok(ExitCode::SUCCESS);
@@ -109,7 +112,8 @@ fn run() -> Result<ExitCode, String> {
             .filter(|p| names.iter().any(|n| p.matches(n)))
             .collect()
     } else if interactive {
-        let options = catalog.iter().collect();
+        let mut options: Vec<&Package> = catalog.iter().collect();
+        options.sort_by_key(|p| p.name.to_lowercase());
         match inquire::MultiSelect::new("Select packages to install:", options)
             .with_page_size(15)
             .prompt()
