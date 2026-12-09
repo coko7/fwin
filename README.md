@@ -101,6 +101,13 @@ The bootstrap refuses to run when PowerShell is locked down by AppLocker/WDAC: t
 cargo test -- --include-ignored  # also checks every catalog entry against the live scoop manifests
 ```
 
+fwin also builds on Linux, for development. There it writes nothing outside `$LOCALAPPDATA`, which has to be set:
+apps go to `$LOCALAPPDATA/fwin/apps`, PowerShell profiles to `$LOCALAPPDATA/Documents`, and no `PATH` is changed.
+
+```sh
+LOCALAPPDATA=/tmp/fwin-test cargo run -- install --yes ripgrep neovim
+```
+
 Releases are automated with [release-please](https://github.com/googleapis/release-please): conventional commits
 merged into `main` update a release PR, and merging that PR builds and publishes the release (`fwin.ps1`, the
 executable and its SHA256). The one-liner always runs the `fwin.ps1` of the latest release, so merging into `main`

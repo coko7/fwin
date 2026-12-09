@@ -177,9 +177,11 @@ fn strings_or_lists(v: &Value, name: &str) -> Result<Vec<Vec<String>>, String> {
 /// Manifests are remote data: keep every path they give inside the app folder
 fn rel_path(s: &str) -> Result<PathBuf, String> {
     let mut out = PathBuf::new();
-    for c in Path::new(s).components() {
+    // Manifests use Windows separators: reading \ as / gives the same result on every platform
+    for c in Path::new(&s.replace('\\', "/")).components() {
         match c {
-            Component::Normal(part) => out.push(part),
+            // A : would be a drive or an NTFS alternate data stream
+            Component::Normal(part) if !part.to_string_lossy().contains(':') => out.push(part),
             Component::CurDir => {}
             _ => return Err(format!("path '{s}' leaves the app folder")),
         }
@@ -252,6 +254,7 @@ mod tests {
         assert!(with("").is_ok());
         assert!(with(r#", "bin": "..\\evil.exe""#).is_err());
         assert!(with(r#", "bin": "C:\\evil.exe""#).is_err());
+        assert!(with(r#", "bin": "a.exe:hidden""#).is_err());
         assert!(with(r#", "bin": [["a.exe", "..\\evil"]]"#).is_err());
         assert!(with(r#", "bin": [["a.exe", "a", "--flag"]]"#).is_err());
         assert!(with(r#", "extract_dir": "../up""#).is_err());
