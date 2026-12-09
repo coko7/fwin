@@ -35,7 +35,7 @@
 
   # This script's own release, so the exe and its hash always come from the same release.
   # release-please bumps it.
-  $version = '3.1.0' # x-release-please-version
+  $version = '3.2.0' # x-release-please-version
   $base = "https://github.com/coko7/fwin/releases/download/v$version"
   $name = 'fwin-x86_64-pc-windows-msvc.exe'
   # fwin stays installed here and adds this folder to the user PATH itself. Running the one-liner again updates it.
