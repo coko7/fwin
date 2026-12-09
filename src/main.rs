@@ -40,7 +40,7 @@ Install and uninstall options:
   -y, --yes  do not ask for confirmation (required without a terminal)
 
 List options:
-  --installed  show only the packages fwin installed, with their version
+  -i, --installed  show only the packages fwin installed, with their version
 
 Tools go to %LOCALAPPDATA%\fwin\apps, and each one gets an entry in your user PATH.
 ";
@@ -367,7 +367,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
                 *yes = true
             }
             (Command::Install { all, .. }, "--all") => *all = true,
-            (Command::List { installed }, "--installed") => *installed = true,
+            (Command::List { installed }, "-i" | "--installed") => *installed = true,
             (Command::Install { names, .. } | Command::Uninstall { names, .. }, name)
                 if !name.starts_with('-') =>
             {
@@ -399,10 +399,12 @@ mod tests {
         for list in ["l", "ls", "list"] {
             assert_eq!(parse_str(list), Ok(Command::List { installed: false }));
         }
-        assert_eq!(
-            parse_str("ls --installed"),
-            Ok(Command::List { installed: true })
-        );
+        for installed in ["-i", "--installed"] {
+            assert_eq!(
+                parse_str(&format!("ls {installed}")),
+                Ok(Command::List { installed: true })
+            );
+        }
         for cmd in ["rm", "remove", "uninstall"] {
             assert_eq!(
                 parse_str(&format!("{cmd} -y rg fd")),
