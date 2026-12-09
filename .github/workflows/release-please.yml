@@ -1,0 +1,44 @@
+name: release-please
+
+# release-please keeps a release PR up to date from the conventional commits on main.
+# Merging that PR creates a draft release, which the build job fills with its assets and then publishes.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    # Windows Server, like the machines fwin targets
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked -- --include-ignored
+      - run: cargo build --release --locked
+      - name: Upload assets and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          $name = 'fwin-x86_64-pc-windows-msvc.exe'
+          Copy-Item target/release/fwin.exe $name
+          "$((Get-FileHash $name -Algorithm SHA256).Hash.ToLower())  $name" | Set-Content "$name.sha256" -NoNewline
+          # fwin.ps1 ships with the release, so the bootstrap and the exe it downloads always match
+          gh release upload $env:TAG $name "$name.sha256" fwin.ps1
+          # Published only now, so releases/latest never points at a release without assets
+          gh release edit $env:TAG --draft=false --latest

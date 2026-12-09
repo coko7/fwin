@@ -6,7 +6,7 @@
 #
 # "Windows sucks ass, lets fix it for good." ~ @me
 #
-# Bootstrap: downloads the fwin executable from the latest GitHub release into %LOCALAPPDATA%\fwin\bin,
+# Bootstrap: downloads the fwin executable of its GitHub release into %LOCALAPPDATA%\fwin\bin,
 # checks its hash and runs it. Afterwards, `fwin` works from any new shell.
 #
 #   irm https://fwin.lazyfreax.dev | iex
@@ -33,9 +33,12 @@
   # Older Windows PowerShell defaults to TLS 1.0, which GitHub rejects. 3072 is Tls12.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
-  $base = 'https://github.com/coko7/fwin/releases/latest/download'
+  # This script's own release, so the exe and its hash always come from the same release.
+  # release-please bumps it.
+  $version = '3.1.0' # x-release-please-version
+  $base = "https://github.com/coko7/fwin/releases/download/v$version"
   $name = 'fwin-x86_64-pc-windows-msvc.exe'
-  # fwin stays installed here and adds this folder to the user PATH itself. Running this script again updates it.
+  # fwin stays installed here and adds this folder to the user PATH itself. Running the one-liner again updates it.
   $bin = Join-Path $env:LOCALAPPDATA 'fwin\bin'
   $exe = Join-Path $bin 'fwin.exe'
   $download = "$exe.download"
@@ -55,6 +58,8 @@
   {
     Remove-Item -Path $download, "$download.sha256" -Force -ErrorAction SilentlyContinue
   }
+  # Windows PowerShell 5.1 turns fwin's stderr into errors when the caller redirects it, which Stop makes fatal
+  $ErrorActionPreference = 'Continue'
   # Without arguments, open the package picker
   if ($args.Count -eq 0) { & $exe install } else { & $exe @args }
 

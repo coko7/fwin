@@ -29,11 +29,11 @@ irm "https://fwin.lazyfreax.dev" | iex
 ```
 
 > [!NOTE]
-> [fwin.lazyfreax.dev](https://fwin.lazyfreax.dev) is just a redirect to this git repo.
+> [fwin.lazyfreax.dev](https://fwin.lazyfreax.dev) is just a redirect to the `fwin.ps1` of the latest release.
 > If you do not trust it, feel free to use the command below instead:
 
 ```ps1
-irm "https://raw.githubusercontent.com/coko7/fwin/refs/heads/main/fwin.ps1" | iex
+irm "https://github.com/coko7/fwin/releases/latest/download/fwin.ps1" | iex
 ```
 
 That script is a small bootstrap: it downloads the `fwin` executable from the latest release into
@@ -101,7 +101,10 @@ The bootstrap refuses to run when PowerShell is locked down by AppLocker/WDAC: t
 cargo test -- --include-ignored  # also checks every catalog entry against the live scoop manifests
 ```
 
-Pushing a `v*` tag builds and publishes a release, which is what the bootstrap downloads.
+Releases are automated with [release-please](https://github.com/googleapis/release-please): conventional commits
+merged into `main` update a release PR, and merging that PR builds and publishes the release (`fwin.ps1`, the
+executable and its SHA256). The one-liner always runs the `fwin.ps1` of the latest release, so merging into `main`
+alone changes nothing for users.
 
 ## 🚀 Better alternatives
 
