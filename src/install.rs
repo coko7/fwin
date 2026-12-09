@@ -1,5 +1,5 @@
 use crate::catalog::Package;
-use crate::manifest::{self, Kind};
+use crate::manifest::{self, Kind, Plan};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Display;
@@ -95,6 +95,50 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
     }
 
     println!("Installing {} {}...", pkg.name, plan.version);
+    let (content, path) = stage(http, apps, pkg, plan)?;
+    put_in_place(apps, pkg, &content)?;
+    Ok(path.iter().map(|p| join(&dir, p)).collect())
+}
+
+/// The installed version and the plan of the manifest's version, if they differ
+pub fn check(
+    http: &ureq::Agent,
+    apps: &Path,
+    pkg: &Package,
+) -> Result<Option<(String, Plan)>, String> {
+    let installed = receipt(&apps.join(pkg.app())).map_or("?".into(), |r| r.version);
+    let plan = manifest::parse(&get_string(http, &manifest::url(&pkg.manifest)?)?)?;
+    // Scoop manifests only move forward, so any other version is newer
+    Ok((plan.version != installed).then_some((installed, plan)))
+}
+
+/// Replaces apps\<app> with the version in `plan`. Returns the PATH folders of the old and the new version.
+pub fn upgrade(
+    http: &ureq::Agent,
+    apps: &Path,
+    pkg: &Package,
+    plan: Plan,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let dir = apps.join(pkg.app());
+    // Checked before downloading: the old folder cannot be deleted while a program in it runs, see uninstall
+    if let Some(file) = in_use(&dir) {
+        return Err(format!("{} is in use, close it and retry", file.display()));
+    }
+    let old = path_dirs(&dir);
+    println!("Upgrading {} to {}...", pkg.name, plan.version);
+    let (content, path) = stage(http, apps, pkg, plan)?;
+    put_in_place(apps, pkg, &content)?;
+    Ok((old, path.iter().map(|p| join(&dir, p)).collect()))
+}
+
+/// Downloads and unpacks `plan` into apps\<app>.tmp, with its receipt.
+/// Returns the folder to move into place, and the PATH folders relative to it.
+fn stage(
+    http: &ureq::Agent,
+    apps: &Path,
+    pkg: &Package,
+    plan: Plan,
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
     // Everything happens in a staging folder that is renamed into place at the end,
     // so a failed or interrupted install never leaves a half-installed app behind
     let staging = apps.join(format!("{}.tmp", pkg.app()));
@@ -158,20 +202,48 @@ pub fn install(http: &ureq::Agent, apps: &Path, pkg: &Package) -> Result<Vec<Pat
         serde_json::to_string_pretty(&receipt).unwrap(),
     )
     .ctx(content.display())?;
-    rename(&content, &dir).ctx(format!("move {} to {}", content.display(), dir.display()))?;
-    remove_dir(&staging)?;
+    Ok((content, receipt.path))
+}
 
-    Ok(receipt.path.iter().map(|p| join(&dir, p)).collect())
+/// Moves the staged `content` to apps\<app>, swapping out the version already there, if any
+fn put_in_place(apps: &Path, pkg: &Package, content: &Path) -> Result<(), String> {
+    let dir = apps.join(pkg.app());
+    let old = apps.join(format!("{}.old", pkg.app()));
+    let replace = dir.exists();
+    if replace {
+        remove_dir(&old)?;
+        rename(&dir, &old).ctx(format!("move {}", dir.display()))?;
+    }
+    if let Err(e) = rename(content, &dir) {
+        // Put the old version back, so a failed upgrade leaves a working app
+        if replace {
+            let _ = rename(&old, &dir);
+        }
+        return Err(format!(
+            "move {} to {}: {e}",
+            content.display(),
+            dir.display()
+        ));
+    }
+    if replace && let Err(e) = remove_dir(&old) {
+        eprintln!("warning: could not delete {e}");
+    }
+    remove_dir(&apps.join(format!("{}.tmp", pkg.app())))
+}
+
+/// The PATH folders of the app in `dir`, from its receipt.
+/// Without a readable receipt, the app folder itself is the only one fwin can know of.
+fn path_dirs(dir: &Path) -> Vec<PathBuf> {
+    match receipt(dir) {
+        Ok(r) => r.path.iter().map(|p| join(dir, p)).collect(),
+        Err(_) => vec![dir.to_path_buf()],
+    }
 }
 
 /// Removes apps\<app>. Returns the folders to take off PATH.
 pub fn uninstall(apps: &Path, pkg: &Package) -> Result<Vec<PathBuf>, String> {
     let dir = apps.join(pkg.app());
-    // Without a readable receipt, the app folder itself is the only PATH entry fwin can know of
-    let path_dirs = match receipt(&dir) {
-        Ok(r) => r.path.iter().map(|p| join(&dir, p)).collect(),
-        Err(_) => vec![dir.clone()],
-    };
+    let path_dirs = path_dirs(&dir);
     // Windows lets a folder be moved while a program in it runs, but not deleted: check first, so nothing is half deleted
     if let Some(file) = in_use(&dir) {
         return Err(format!("{} is in use, close it and retry", file.display()));
@@ -295,5 +367,30 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&apps).unwrap().count(), 0);
         fs::remove_dir(&apps).unwrap();
+    }
+
+    #[test]
+    fn put_in_place_swaps_out_the_old_version() {
+        let apps = env::temp_dir().join(format!("fwin-test-swap-{}", std::process::id()));
+        let pkg = &crate::catalog::load()[0];
+        let content = apps.join(format!("{}.tmp", pkg.app())).join("extracted");
+        fs::create_dir_all(apps.join(pkg.app())).unwrap();
+        fs::write(apps.join(pkg.app()).join("old.txt"), "").unwrap();
+        fs::create_dir_all(&content).unwrap();
+        fs::write(content.join("new.txt"), "").unwrap();
+
+        put_in_place(&apps, pkg, &content).unwrap();
+        let left: Vec<_> = fs::read_dir(apps.join(pkg.app()))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, ["new.txt"]);
+        assert_eq!(
+            fs::read_dir(&apps).unwrap().count(),
+            1,
+            "no .old or .tmp left"
+        );
+        fs::remove_dir_all(&apps).unwrap();
     }
 }
