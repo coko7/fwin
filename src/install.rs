@@ -52,10 +52,22 @@ pub fn http_agent() -> ureq::Agent {
 }
 
 pub fn get_string(http: &ureq::Agent, url: &str) -> Result<String, String> {
-    http.get(url)
-        .call()
-        .and_then(|mut r| r.body_mut().read_to_string())
-        .ctx(url)
+    get(http, url)?.body_mut().read_to_string().ctx(url)
+}
+
+/// GET that waits and retries when the server rate limits (HTTP 429), as raw.githubusercontent.com does
+// shortcut: ignores Retry-After (ureq drops the response on error statuses), read it if fixed waits fall short
+fn get(http: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    for wait in [1, 2, 4, 8] {
+        match http.get(url).call() {
+            Err(ureq::Error::StatusCode(429)) => {
+                eprintln!("  {url} is rate limited, retrying in {wait}s");
+                thread::sleep(Duration::from_secs(wait));
+            }
+            result => return result.ctx(url),
+        }
+    }
+    http.get(url).call().ctx(url)
 }
 
 pub fn find_on_path(exe: &str) -> Option<PathBuf> {
@@ -283,7 +295,7 @@ fn join(dir: &Path, rel: &Path) -> PathBuf {
 
 fn download(http: &ureq::Agent, url: &str, sha256: &str, to: &Path) -> Result<(), String> {
     println!("  Downloading {url}");
-    let mut body = http.get(url).call().ctx(url)?.into_body().into_reader();
+    let mut body = get(http, url)?.into_body().into_reader();
     let mut file = File::create(to).ctx(to.display())?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0; 64 * 1024];
@@ -367,6 +379,25 @@ mod tests {
         );
         assert_eq!(fs::read_dir(&apps).unwrap().count(), 0);
         fs::remove_dir(&apps).unwrap();
+    }
+
+    #[test]
+    fn get_retries_when_rate_limited() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for status in ["429 Too Many Requests", "200 OK"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(get_string(&http_agent(), &url), Ok("ok".to_string()));
+        server.join().unwrap();
     }
 
     #[test]
