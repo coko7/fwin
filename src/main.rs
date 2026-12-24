@@ -145,6 +145,7 @@ fn run() -> Result<ExitCode, String> {
         Command::Install { yes, all, names } => (yes, all, names),
     };
     let root = root.ok_or("LOCALAPPDATA is not set")?;
+    let apps = root.join("apps");
 
     let catalog = catalog::load();
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
@@ -156,7 +157,17 @@ fn run() -> Result<ExitCode, String> {
     } else if !names.is_empty() {
         by_name(&catalog, &names)?
     } else if interactive {
-        pick("Select packages to install:", catalog.iter().collect())?
+        // Picking an installed package only skips it, but it stays listed so the catalog looks complete
+        let label = |p: &Package| match install::receipt(&apps.join(p.app())) {
+            Ok(r) => format!("{p} (installed {})", r.version),
+            Err(_) if apps.join(p.app()).is_dir() => format!("{p} (installed)"),
+            Err(_) => p.to_string(),
+        };
+        pick(
+            "Select packages to install:",
+            catalog.iter().collect(),
+            label,
+        )?
     } else {
         return Err(
             "no terminal to pick packages in: pass package names (see fwin list) or --all, with --yes"
@@ -174,7 +185,6 @@ fn run() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let apps = root.join("apps");
     fs::create_dir_all(&apps).ctx(apps.display())?;
 
     let http = install::http_agent();
@@ -245,6 +255,7 @@ fn uninstall(root: &Path, yes: bool, names: &[String]) -> Result<ExitCode, Strin
         pick(
             "Select packages to uninstall:",
             catalog.iter().filter(installed).collect(),
+            Package::to_string,
         )?
     } else {
         return Err(
@@ -404,16 +415,22 @@ fn by_name<'a>(catalog: &'a [Package], names: &[String]) -> Result<Vec<&'a Packa
         .collect())
 }
 
-fn pick<'a>(prompt: &str, mut options: Vec<&'a Package>) -> Result<Vec<&'a Package>, String> {
+/// Lets the user pick among `options`, each shown as `label` gives it
+fn pick<'a>(
+    prompt: &str,
+    mut options: Vec<&'a Package>,
+    label: impl Fn(&Package) -> String,
+) -> Result<Vec<&'a Package>, String> {
     if options.is_empty() {
         return Ok(options);
     }
     options.sort_by_key(|p| p.name.to_lowercase());
-    match inquire::MultiSelect::new(prompt, options)
+    let labels = options.iter().map(|p| label(p)).collect();
+    match inquire::MultiSelect::new(prompt, labels)
         .with_page_size(15)
-        .prompt()
+        .raw_prompt()
     {
-        Ok(picked) => Ok(picked),
+        Ok(picked) => Ok(picked.iter().map(|o| options[o.index]).collect()),
         Err(InquireError::OperationCanceled) => Ok(vec![]),
         Err(e) => prompt_error(e),
     }
