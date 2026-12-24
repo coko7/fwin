@@ -1,6 +1,6 @@
 [package]
 name = "fwin"
-version = "3.2.0"
+version = "3.3.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Installs decent CLI tools on Windows, no package manager needed"
