@@ -26,7 +26,7 @@ jobs:
     # Windows Server, like the machines fwin targets
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo test --release --locked -- --include-ignored
       - run: cargo build --release --locked
       - name: Upload assets and publish
